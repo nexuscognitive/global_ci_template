@@ -1,0 +1,189 @@
+name: Record release images (Trino)
+
+# Lists every container image a tag deploys, with the tag that actually gets used,
+# for repos that deploy with Terraform and local Helm charts. The winning tag is the
+# root variables.tf default, else what the module call passes, else the module's
+# default, else the values file, the chart's values or its appVersion: the script
+# evaluates the Terraform with the repo's defaults and renders each chart offline
+# with helm template. Every image some setting deploys is listed; chart components
+# no setting turns on are left out. The run summary shows where each tag is set; Trino
+# gets release_tag | image_name | image_tag (joins the Trivy scan table), where a
+# re-run or a moved tag replaces the tag's earlier rows. Nothing here fails the
+# caller's run: a collector error is a warning. See .github/scripts/release-images.py.
+#
+#   images:
+#     needs: release
+#     uses: nexuscognitive/global_ci_template/.github/workflows/release-images.yml@main
+#     with:
+#       terraform_roots: |
+#         core=terraform/core
+#         tenant=terraform/tenant
+#       built_images: my-deployer
+#     secrets: inherit   # or pass the TRINO_* secrets one by one
+
+on:
+  workflow_call:
+    inputs:
+      terraform_roots:
+        description: >-
+          Terraform root modules to read, one TIER=DIR per line (DIR relative to the
+          repo root). TIER prefixes the used_by entries, e.g. tenant=terraform/tenant.
+        required: true
+        type: string
+      charts:
+        description: Local charts installed outside Terraform, one TIER=DIR per line.
+        required: false
+        default: ""
+        type: string
+      built_images:
+        description: >-
+          Images this pipeline builds (names, one per line), recorded at the tag in the
+          registry the roots' registry variable names.
+        required: false
+        default: ""
+        type: string
+      registry_variable:
+        description: Root variable naming the registry the repo's own images are in.
+        required: false
+        default: image_repo
+        type: string
+      registry:
+        description: >-
+          The registry the repo's own images are in, when the root variable has no
+          literal default. Also where built_images are recorded. Not a secret: it
+          would be masked in the summary.
+        required: false
+        default: ""
+        type: string
+      tag:
+        description: The release tag. Defaults to the pushed tag.
+        required: false
+        default: ""
+        type: string
+      channel:
+        description: >-
+          release, dev, error or skip. auto: X.Y.Z / X.Y.Z-rc.N (optional v) is
+          release, other SemVer dev, 1.17-style error, anything else skip.
+        required: false
+        default: auto
+        type: string
+      upload_channels:
+        description: >-
+          Channels whose rows go to Trino, space-separated (release, dev, error, skip).
+          The run summary always has the table.
+        required: false
+        default: release dev
+        type: string
+      release_table:
+        description: >-
+          Trino table for the rows (release_tag, image_name, image_tag), in the
+          TRINO_CATALOG and TRINO_SCHEMA; created on first use. One per repo: rows
+          are keyed by the release tag alone.
+        required: false
+        default: release_images
+        type: string
+      helm_version:
+        required: false
+        default: v3.22.1
+        type: string
+      timeout_minutes:
+        required: false
+        default: 15
+        type: number
+    secrets:
+      TRINO_HOST:
+        required: false
+      TRINO_USER:
+        required: false
+      TRINO_PASSWORD:
+        required: false
+      TRINO_CATALOG:
+        required: false
+      TRINO_SCHEMA:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    name: Record the release's images
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    env:
+      TOOLS: ${{ github.workspace }}/.release-images-ci
+    steps:
+      - name: Check out the repo being released
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # This workflow's own scripts, at the commit the caller pinned (job.workflow_*
+      # name this file's repo and commit, not the caller's). It uses the caller's
+      # token, which can read this repo only while it is public.
+      - name: Warn if the collector's commit is unknown
+        if: job.workflow_sha == ''
+        run: echo "::warning::job.workflow_sha is empty, so the collector comes from main, not from the commit this workflow was called at."
+
+      - name: Check out the collector
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository || 'nexuscognitive/global_ci_template' }}
+          ref: ${{ job.workflow_sha || 'main' }}
+          path: .release-images-ci
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ inputs.helm_version }}
+
+      - name: Install the collector's dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet \
+            'python-hcl2==8.2.0' 'lark==1.3.1' 'PyYAML==6.0.4' 'trino==0.328.0'
+
+      - name: List the images and their tags
+        id: collect
+        continue-on-error: true
+        env:
+          ROOTS: ${{ inputs.terraform_roots }}
+          CHARTS: ${{ inputs.charts }}
+          BUILT: ${{ inputs.built_images }}
+          REGISTRY_VAR: ${{ inputs.registry_variable }}
+          REGISTRY: ${{ inputs.registry }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          args=(--repo . --registry-var "$REGISTRY_VAR" --release-tag "$TAG" --channel "$CHANNEL")
+          while read -r line; do [ -n "$line" ] && args+=(--root "$line"); done <<<"$ROOTS"
+          while read -r line; do [ -n "$line" ] && args+=(--chart "$line"); done <<<"$CHARTS"
+          for name in $BUILT; do args+=(--built-image "$name"); done
+          if [ -n "$REGISTRY" ]; then args+=(--registry "$REGISTRY"); fi
+          "$RUNNER_TEMP/venv/bin/python" "$TOOLS/.github/scripts/release-images.py" collect "${args[@]}" \
+            --out "$RUNNER_TEMP/release-images.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Report a collector failure
+        if: steps.collect.outcome == 'failure'
+        run: echo "::warning::The image list couldn't be collected for $TAG; see the step above. Nothing was uploaded."
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+
+      # Like the Trivy upload: a Trino outage doesn't turn the release red.
+      - name: Upload the images to Trino
+        if: steps.collect.outcome == 'success'
+        continue-on-error: true
+        env:
+          UPLOAD_CHANNELS: ${{ inputs.upload_channels }}
+          TRINO_HOST: ${{ secrets.TRINO_HOST }}
+          TRINO_USER: ${{ secrets.TRINO_USER }}
+          TRINO_PASSWORD: ${{ secrets.TRINO_PASSWORD }}
+          TRINO_CATALOG: ${{ secrets.TRINO_CATALOG }}
+          TRINO_SCHEMA: ${{ secrets.TRINO_SCHEMA }}
+          TRINO_RELEASE_TABLE: ${{ inputs.release_table }}
+        run: |
+          args=()
+          for c in $UPLOAD_CHANNELS; do args+=(--channel "$c"); done
+          "$RUNNER_TEMP/venv/bin/python" "$TOOLS/.github/scripts/release-images.py" upload \
+            "$RUNNER_TEMP/release-images.json" ${args[@]+"${args[@]}"}
