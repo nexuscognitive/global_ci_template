@@ -1,68 +1,59 @@
 # global_ci_template
-## release-images.yml
 
-Lists every container image a tag deploys, with the tag that actually wins, for repos
-that deploy with Terraform and local Helm charts: the root `variables.tf` default, else
-what the module call passes, else the module's default, else the values file, the
-chart's `values.yaml` or its `appVersion`. Images that only a setting turns on are
-listed with `enabled_by_default=false`, as are those another value of a root variable
-validated by `contains([...], var.x)` deploys (`only_with`, e.g. `spark_version=4`).
-A chart component no setting turns on (a test pod, a disabled sidecar) isn't listed,
-so the list is what the release deploys with everything enabled. The table goes to the
-run summary and to Trino.
+Shared GitHub Actions workflows for NexusOne repositories. Each workflow here is written
+once and reused: a repository calls it from its own workflow with
+`uses: nexuscognitive/global_ci_template/.github/workflows/<file>@main`, passes its inputs
+and secrets, and gets the same build, scan, release or deployment steps as every other
+repository. A fix or improvement made here reaches every caller.
+
+A few workflows are run by hand in this repository instead (`workflow_dispatch`), for jobs
+that aren't tied to one repository, such as mirroring public images.
+
+## Workflows
+
+| Workflow | How it's used | What it does | Docs |
+|---|---|---|---|
+| [terraform-cicd.yml](.github/workflows/terraform-cicd.yml) | called | Terraform on AWS: plan on pull requests with the plan posted as a PR comment, apply on merge. Region and account come from the root's AWS provider; OIDC sign-in; derived S3 state location. | [docs/terraform-cicd.md](docs/terraform-cicd.md) |
+| [build-push-acr.yml](.github/workflows/build-push-acr.yml) | called | Builds, squashes and pushes images to Azure Container Registry on a tag, scans them with Trivy and uploads the results to Trino. | |
+| [build-with-trivy.yml](.github/workflows/build-with-trivy.yml) | called | Builds and pushes images to ACR on a tag and scans them with Trivy (no squash, no Trino upload). | |
+| [image_scan.yml](.github/workflows/image_scan.yml) | called or by hand | Scans one image with Trivy and uploads the results to Trino. | |
+| [release-images.yml](.github/workflows/release-images.yml) | called | Records every container image a release deploys, with the tag that wins, in the run summary and in Trino. | [docs/release-images.md](docs/release-images.md) |
+| [app_deployer.yml](.github/workflows/app_deployer.yml) | called | Packages and deploys an NX1 app (DAGs and artifacts) with the NX1 SDK. | |
+| [mirror-public-images-acr.yml](.github/workflows/mirror-public-images-acr.yml) | by hand | Copies public images into ACR under their `name:tag`, scans them with Trivy and uploads the results to Trino. | |
+| [custom_images_push_acr.yml](.github/workflows/custom_images_push_acr.yml) | by hand | Builds utility images from folders in other repositories, pushes them to ACR, scans them and uploads the results to Trino. | |
+| [release-images-test.yml](.github/workflows/release-images-test.yml) | on PRs here | Tests the release-images collector script. | |
+
+Scripts used by the workflows are in [.github/scripts/](.github/scripts/).
+
+## Using a workflow
+
+Reference it from a job in your repository's workflow, pinned to `@main` or to a branch
+while testing a change:
 
 ```yaml
-  images:
-    needs: release
-    uses: nexuscognitive/global_ci_template/.github/workflows/release-images.yml@main
+jobs:
+  build:
+    uses: nexuscognitive/global_ci_template/.github/workflows/build-push-acr.yml@main
     with:
-      terraform_roots: |
-        core=terraform/core
-        tenant=terraform/tenant
-      charts: |                   # optional: charts installed outside Terraform
-        operator=helm/operator
-      built_images: my-deployer   # optional: images this pipeline builds
+      images: '[{"name": "my-app", "dockerfile": "Dockerfile", "context": "."}]'
     secrets:
-      TRINO_HOST: ${{ secrets.TRINO_HOST }}
-      TRINO_USER: ${{ secrets.TRINO_USER }}
-      TRINO_PASSWORD: ${{ secrets.TRINO_PASSWORD }}
-      TRINO_CATALOG: ${{ secrets.TRINO_CATALOG }}
-      TRINO_SCHEMA: ${{ secrets.TRINO_SCHEMA }}
+      ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+      ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+      ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
 ```
 
-The Trino table (`release_table`, default `release_images`, next to the Trivy table in
-`TRINO_CATALOG`.`TRINO_SCHEMA`) has one row per image per release, `release_tag |
-image_name | image_tag`, named as in the Trivy scan table so the two join. `image_name` has no
-registry (`nx1-tenant-api`, `grafana/alloy`). Where each tag is set and whether the
-image is on by default are in the run summary.
+- A called workflow gets only the secrets the caller passes, explicitly or with
+  `secrets: inherit`.
+- It can't have more permissions than the caller's `permissions` block grants.
 
-```sql
--- Vulnerabilities in the images release 1.19.0 deploys
-SELECT r.image_name, r.image_tag, t.vulnerability_id, t.severity, t.pkg_name, t.fixed_version
-FROM release_images r
-JOIN trivy_results t ON t.image_name = r.image_name AND t.image_tag = r.image_tag
-WHERE r.release_tag = '1.19.0';
+This repository has to stay public, or be shared with the callers' organisation, for other
+repositories to use its workflows.
 
--- Tags that changed between two releases
-SELECT image_name, a.image_tag AS previous_tag, b.image_tag AS new_tag
-FROM (SELECT * FROM release_images WHERE release_tag = '1.18.0') a
-FULL JOIN (SELECT * FROM release_images WHERE release_tag = '1.19.0') b USING (image_name)
-WHERE a.image_tag IS DISTINCT FROM b.image_tag;
-```
+## Contributing
 
-Only `release` and `dev` tags are uploaded by default (`upload_channels`). A re-run or
-a moved tag replaces the tag's earlier rows; if the Trino connector can't `DELETE`,
-the rows are added again, so use `SELECT DISTINCT`. Rows are keyed by the release tag
-alone, so a second repo needs its own `release_table`. A collector error is a warning,
-never a failed release run.
-
-The script is `.github/scripts/release-images.py`; the workflow checks it out at its
-own commit, with the caller's token, so this repo has to stay public. Its tests
-(`release-images-test.py`) run on pull requests here (`release-images-test.yml`). To
-try it locally:
-
-```bash
-pip install python-hcl2==8.2.0 PyYAML==6.0.4
-python3 .github/scripts/release-images.py collect --repo ../my-repo \
-  --root tenant=terraform/tenant --release-tag 1.2.3 --out images.json
-```
+- Test a change from a caller by pointing its `uses:` at your branch, `@<branch>`, before
+  merging to `main`. Every caller on `@main` picks up a change as soon as it merges.
+- Add new inputs as optional, with defaults that keep today's behaviour, so existing
+  callers don't break.
+- A workflow with more than a few inputs gets a page in [docs/](docs/), linked from the
+  table above.
