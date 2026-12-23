@@ -151,11 +151,15 @@ The role trusts three kinds of run:
 
 | Run | OIDC `sub` |
 |---|---|
-| Plan on a PR | `repo:<org>/<repo>:pull_request` |
-| Apply on `main`, no environment | `repo:<org>/<repo>:ref:refs/heads/main` |
-| Apply in a GitHub environment | `repo:<org>/<repo>:environment:<name>` |
+| Plan on a PR | `repo:<owner>/<repo>:pull_request` |
+| Apply on `main`, no environment | `repo:<owner>/<repo>:ref:refs/heads/main` |
+| Apply in a GitHub environment | `repo:<owner>/<repo>:environment:<name>` |
 
 Any other run gets no credentials, for example a push to a feature branch.
+
+`nexuscognitive` uses immutable IDs in this claim, so `<owner>/<repo>` is sent as
+`nexuscognitive@175153719/<repo>@<repo_id>`. The role is built with `github_org_id` to
+match. An organisation without immutable IDs sends plain `<org>/<repo>`.
 
 ## Set up your repo
 
@@ -361,7 +365,7 @@ The workflow sets these variables for Terraform: `TF_IN_AUTOMATION=1`, `TF_INPUT
 | Error | Cause | Fix |
 |---|---|---|
 | `No Terraform backend: State bucket ... is missing or not readable` | The account isn't bootstrapped, or the region has no bucket yet | Add the region's bucket in the account's backend repository. |
-| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The token's `sub` isn't trusted by the role | Compare with the table under [Before you start](#before-you-start-the-accounts-backend). A customer account trusts only its listed repositories. A feature-branch push is refused on purpose. |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` | The token's `sub` isn't trusted by the role. The denied `sub` is in CloudTrail (`AssumeRoleWithWebIdentity` events). | Compare with the table under [Before you start](#before-you-start-the-accounts-backend). A customer account trusts only its listed repositories. A feature-branch push is refused on purpose. |
 | `Credentials could not be loaded` / no OIDC token | The caller lacks `id-token: write`, or the PR comes from a fork | Add the permission. Fork PRs can't get a token. |
 | `Could not download module` / `Authentication failed` for `github.com/<org>/...` | The GitHub App secrets weren't passed, or the app isn't installed on the module repository | Pass both secrets, and install the app on the repository with Contents: read. |
 | `Saved plan is stale` | Another apply changed the state after this plan was made | Re-run the workflow. |
