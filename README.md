@@ -13,7 +13,7 @@ that aren't tied to one repository, such as mirroring public images.
 
 | Workflow | How it's used | What it does | Docs |
 |---|---|---|---|
-| [terraform-cicd.yml](.github/workflows/terraform-cicd.yml) | called | Terraform on AWS: plan on pull requests with the plan posted as a PR comment, apply on merge. OIDC sign-in, derived S3 state location. | [docs/terraform-cicd.md](docs/terraform-cicd.md) |
+| [terraform-cicd.yml](.github/workflows/terraform-cicd.yml) | called | Terraform on AWS: plan on pull requests with the plan posted as a PR comment, apply on merge. Region and account come from the root's AWS provider; OIDC sign-in; derived S3 state location. | [docs/terraform-cicd.md](docs/terraform-cicd.md) |
 | [build-push-acr.yml](.github/workflows/build-push-acr.yml) | called | Builds, squashes and pushes images to Azure Container Registry on a tag, scans them with Trivy and uploads the results to Trino. | |
 | [build-with-trivy.yml](.github/workflows/build-with-trivy.yml) | called | Builds and pushes images to ACR on a tag and scans them with Trivy (no squash, no Trino upload). | |
 | [image_scan.yml](.github/workflows/image_scan.yml) | called or by hand | Scans one image with Trivy and uploads the results to Trino. | |
