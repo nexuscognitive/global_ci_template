@@ -185,8 +185,6 @@ provider "aws" {
 }
 ```
 
-Commit `.terraform.lock.hcl`, so plans and applies use the same provider versions.
-
 ### 2. The caller workflow
 
 Add `.github/workflows/terraform.yml` to your repo:
