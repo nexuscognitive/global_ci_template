@@ -24,29 +24,42 @@ keys: the workflow signs in with GitHub's OIDC token and an IAM role in that acc
 
 ## How it runs
 
+```mermaid
+flowchart TD
+    PR(["Pull request<br/>opened or updated"]) --> read
+    MAIN(["Merge to main<br/>or Run workflow on main"]) --> read
+
+    subgraph plan ["Plan job"]
+        read["Read account and region<br/>from provider &quot;aws&quot;"] --> signin["Sign in to AWS<br/>OIDC role"]
+        signin --> bucket{"State bucket<br/>exists?"}
+        bucket -- no --> nobackend["Fail:<br/>No Terraform backend"]
+        bucket -- yes --> tf["fmt · init · validate · plan"]
+    end
+
+    tf --> event{"Event"}
+    event -- pull request --> comment["Comment the plan<br/>on the PR"]
+    event -- main --> changes{"Changes?"}
+    changes -- no --> done(["Done"])
+    changes -- yes --> save["Save tfplan"]
+
+    subgraph apply ["Apply job"]
+        approve["Wait for approval<br/>if environment is set"] --> signin2["Sign in to AWS<br/>OIDC role"]
+        signin2 --> applytf["terraform apply tfplan"]
+    end
+
+    save --> approve
+
+    classDef trigger fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef fail fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef good fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class PR,MAIN trigger
+    class nobackend fail
+    class comment,applytf,done good
 ```
- Pull request opened / updated                 Merge to main (or "Run workflow" on main)
- ─────────────────────────────                 ─────────────────────────────────────────
- plan job                                      plan job
-   checkout                                      checkout
-   read account + region from the code           read account + region from the code
-   sign in to AWS (OIDC)                         sign in to AWS (OIDC)
-   check the state bucket exists                 check the state bucket exists
-   GitHub App token for private modules          GitHub App token for private modules
-   terraform fmt -check                          terraform fmt -check
-   terraform init  (S3 backend)                  terraform init  (S3 backend)
-   terraform validate                            terraform validate
-   terraform plan                                terraform plan -out=tfplan
-   comment the plan on the PR                    upload tfplan + .terraform.lock.hcl
-                                                        │  only if the plan has changes
-                                                        ▼
-                                               apply job
-                                                 waits for approval, if `environment` is set
-                                                 checkout, download tfplan
-                                                 sign in to AWS (OIDC), GitHub App token
-                                                 terraform init
-                                                 terraform apply tfplan
-```
+
+Private modules are fetched with the GitHub App token during `init`. A formatting
+problem doesn't stop the plan: it is reported, and the job fails after the plan is
+commented.
 
 ### Which event does what
 
